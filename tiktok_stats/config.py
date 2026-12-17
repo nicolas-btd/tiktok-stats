@@ -64,6 +64,10 @@ class Config:
         return self.data_dir / "suivi.csv"
 
     @property
+    def revenus(self) -> Path:
+        return self.data_dir / "revenus.csv"
+
+    @property
     def horaire(self) -> Path:
         return self.data_dir / "vues_par_heure.csv"
 

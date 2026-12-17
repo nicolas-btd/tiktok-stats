@@ -27,6 +27,10 @@ def main(argv=None):
     p.add_argument("ids", nargs="*")
     p.add_argument("--hors-ligne", action="store_true", help="relit les derniers JSON bruts, sans TikTok")
     sub.add_parser("consolider", help="régénère stats_completes.csv / .md depuis les relevés bruts")
+    p = sub.add_parser("revenus", help="relève les revenus (Monétisation) : par jour, par vidéo, RPM, pays payants")
+    p.add_argument("ids", nargs="*", help="vidéos précises (défaut : toutes celles de « Récompenses par publication »)")
+    p.add_argument("--limite", type=int, help="seulement les N vidéos les plus récentes")
+    p.add_argument("--hors-ligne", action="store_true", help="reconstruit revenus.csv depuis les JSON bruts, sans TikTok")
     p = sub.add_parser("decouverte", help="capture toutes les réponses JSON d'une page analytics")
     p.add_argument("ids", nargs="*")
     p = sub.add_parser("explorer", help="affiche la structure d'un relevé brut (le plus récent par défaut)")
@@ -56,6 +60,9 @@ def main(argv=None):
     elif a.cmd == "releve":
         from . import releve
         releve.lancer(cfg, a.ids, a.hors_ligne)
+    elif a.cmd == "revenus":
+        from . import revenus
+        revenus.lancer(cfg, a.ids, a.limite, a.hors_ligne)
     elif a.cmd == "consolider":
         from . import consolider
         consolider.lancer(cfg)
