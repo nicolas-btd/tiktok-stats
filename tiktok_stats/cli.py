@@ -42,7 +42,7 @@ def main(argv=None):
     if a.cmd == "config":
         print(f"Fichier          : {cfg.fichier or '(aucun — valeurs par défaut, dossier courant)'}")
         for nom in ("videos_dir", "data_dir", "consolidation_dir", "chrome_profile", "cdp_url",
-                    "marqueurs", "mots_ignores", "seuil_association"):
+                    "marqueurs", "mots_ignores", "seuil_association", "pays_cibles"):
             print(f"{nom:<17}: {getattr(cfg, nom)}")
         print(f"{'sujets':<17}: {len(cfg.sujets)} entrée(s)")
     elif a.cmd == "chrome":

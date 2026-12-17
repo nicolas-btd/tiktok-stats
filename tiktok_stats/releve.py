@@ -2,10 +2,12 @@
 import asyncio
 import csv
 import json
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
 
+from . import champs
 from .config import Config
 from .fond import ouvrir_page
 
@@ -18,6 +20,10 @@ COLONNES = [
     "temps_moyen_s", "vue_entiere_pct", "commentaires", "partages",
     "nouveaux_abonnes", "sources_trafic",
 ]
+
+
+def colonnes_suivi(cfg: Config):
+    return COLONNES + champs.colonnes(cfg.pays_cibles)
 
 
 def lire_videos(cfg: Config):
@@ -66,6 +72,24 @@ def nb(x, dec=1):
     return f"{float(x):.{dec}f}".replace(".", ",")
 
 
+def spectateurs(d):
+    """Onglet Spectateurs : pays, part d'abonnés, sexe, âge. Valeurs en % (None si indisponible)."""
+    pays = val(d, "video_viewer_location_percent_realtime", "value", "country_percent_list") or []
+    pays = sorted(((p.get("country_name"), float(p.get("country_vv_percent") or 0) * 100) for p in pays),
+                  key=lambda x: -x[1])
+    def liste(cle):
+        v = val(d, cle, "value", "value")
+        return {x.get("key"): float(x.get("value") or 0) * 100 for x in v} if isinstance(v, list) else {}
+    abo = val(d, "video_viewer_follower_percent_realtime", "value", "value")
+    return {
+        "pays": pays,
+        "france_pct": next((v for k, v in pays if k == "FR"), 0.0) if pays else None,
+        "abonnes_pct": float(abo) * 100 if abo is not None else None,
+        "sexe": liste("video_viewer_gender_percent_realtime"),
+        "age": liste("video_viewer_age_percent_realtime"),
+    }
+
+
 def courbe_retention(d):
     """[(seconde, % de spectateurs restants)] triés par seconde."""
     ret = val(d, "video_retention_rate_realtime", "value") or {}
@@ -79,7 +103,7 @@ def courbe_retention(d):
     return courbe
 
 
-def extraire(vid, dossier, d, date_releve):
+def extraire(vid, dossier, d, date_releve, pays_cibles=("FR", "US")):
     info = d.get("video_info") or {}
     stats = info.get("statistics") or {}
     courbe = courbe_retention(d)
@@ -110,6 +134,7 @@ def extraire(vid, dossier, d, date_releve):
         "sources_trafic": " | ".join(
             f"{s.get('key')}={s.get('str_value') or s.get('value')}" for s in sources),
     }
+    ligne.update(champs.extraire(d, pays_cibles))
     heures = [
         (vid, datetime.fromtimestamp(int(p["key"])).strftime("%Y-%m-%d %H:00"), p.get("value", 0))
         for p in (val(d, "realtime_video_view_history", "list") or []) if p.get("key")
@@ -117,14 +142,9 @@ def extraire(vid, dossier, d, date_releve):
     return ligne, heures, courbe
 
 
-def ajouter_ligne(chemin: Path, ligne):
-    chemin.parent.mkdir(parents=True, exist_ok=True)
-    nouveau = not chemin.exists()
-    with chemin.open("a", newline="", encoding="utf-8-sig" if nouveau else "utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=COLONNES, delimiter=";")
-        if nouveau:
-            w.writeheader()
-        w.writerow(ligne)
+def ajouter_ligne(chemin: Path, ligne, colonnes=None):
+    """Ajoute une ligne ; un fichier à l'ancien en-tête est réécrit avec les nouvelles colonnes."""
+    champs.ecrire_csv(chemin, colonnes or list(ligne.keys()), [ligne], mode_ajout=True)
 
 
 def maj_horaire(cfg: Config, heures):
@@ -143,7 +163,7 @@ def maj_horaire(cfg: Config, heures):
     return table
 
 
-def ecrire_resume(dossier: Path, ligne, courbe, heures):
+def ecrire_resume(dossier: Path, ligne, courbe, heures, spect=None):
     leg = ligne["legende"]
     titre = leg.split("?")[0] + " ?" if "?" in leg else leg[:60]
     L = [f"# 📊 {titre}\n",
@@ -171,6 +191,16 @@ def ecrire_resume(dossier: Path, ligne, courbe, heures):
                      f"{r['temps_moyen_s']} s | {r['vue_entiere_pct']} % | "
                      f"{r['commentaires']} | {r['partages']} |")
 
+    if spect and spect["pays"]:
+        L += ["\n## Spectateurs\n", "| Pays | Part des vues |", "|---|---|"]
+        L += [f"| {k} | {v:.1f} % |" for k, v in spect["pays"]]
+        if spect["abonnes_pct"] is not None:
+            L.append(f"\nDéjà abonnés : {spect['abonnes_pct']:.0f} %")
+        if spect["sexe"]:
+            L.append("Sexe : " + " · ".join(f"{k.replace('_vv', '')} {v:.0f} %" for k, v in spect["sexe"].items()))
+        if spect["age"]:
+            L.append("Âge : " + " · ".join(f"{k} {v:.0f} %" for k, v in spect["age"].items()))
+
     if ligne["sources_trafic"]:
         L.append("\n## Sources de trafic\n")
         L += [f"- {s}" for s in ligne["sources_trafic"].split(" | ")]
@@ -193,13 +223,18 @@ def traiter(cfg: Config, vid, dossier, reponses, date_releve):
     if "video_retention_rate_realtime" not in d:
         print(f"⚠️ {vid} : stats introuvables (page pas chargée ou captcha ?)")
         return
-    ligne, heures, courbe = extraire(vid, dossier, d, date_releve)
-    ajouter_ligne(cfg.suivi, ligne)
+    ligne, heures, courbe = extraire(vid, dossier, d, date_releve, cfg.pays_cibles)
+    ajouter_ligne(cfg.suivi, ligne, colonnes_suivi(cfg))
     table = maj_horaire(cfg, heures)
 
     print(f"✅ {vid} | {ligne['vues']} vues | rét. 3 s {ligne['retention_3s'] or '?'} % "
           f"| moy. {ligne['temps_moyen_s']} s | entière {ligne['vue_entiere_pct']} % "
           f"| {ligne['commentaires']} comm. | {ligne['partages']} partages")
+    sp = spectateurs(d)
+    if sp["pays"]:
+        print("   Pays : " + " · ".join(f"{k} {v:.0f} %" for k, v in sp["pays"][:4]))
+    else:
+        print("   ⚠️ Répartition par pays non récupérée (onglet Spectateurs)")
     print(f"   Légende : {ligne['legende'][:70]}")
 
     if not dossier:
@@ -209,9 +244,9 @@ def traiter(cfg: Config, vid, dossier, reponses, date_releve):
     if not chemin:
         print(f"   ⚠️ Dossier {dossier} introuvable dans {cfg.videos_dir} → seulement suivi.csv")
         return
-    ajouter_ligne(chemin / "stats.csv", ligne)
+    ajouter_ligne(chemin / "stats.csv", ligne, colonnes_suivi(cfg))
     heures_vid = sorted((h, v) for (i, h), v in table.items() if i == vid)
-    ecrire_resume(chemin, ligne, courbe, heures_vid)
+    ecrire_resume(chemin, ligne, courbe, heures_vid, spectateurs(d))
     rel = chemin.relative_to(cfg.racine) if chemin.is_relative_to(cfg.racine) else chemin
     print(f"   📁 {rel}/stats.csv + stats.md")
 
@@ -226,6 +261,21 @@ def hors_ligne(cfg: Config, videos):
         traiter(cfg, vid, dossier, json.loads(f.read_text()), datetime.fromtimestamp(f.stat().st_mtime))
 
 
+async def ouvrir_spectateurs(page, reponses, attente=20):
+    """Clique sur l'onglet « Spectateurs » pour charger pays / âge / sexe des spectateurs."""
+    try:
+        onglet = page.get_by_text(re.compile(r"^(Spectateurs|Viewers)$")).first
+        await onglet.click(timeout=8000)
+    except Exception as e:
+        print(f"   ⚠️ Onglet Spectateurs introuvable : {e.__class__.__name__}")
+        return False
+    for _ in range(attente):
+        await page.wait_for_timeout(500)
+        if "video_viewer_location_percent_realtime" in fusionner(reponses):
+            return True
+    return False
+
+
 async def capturer(page, vid, reponses, essais=2, attente=50):
     """Ouvre la page analytics d'une vidéo et attend les réponses insight. Renvoie True si complet."""
     for tentative in range(essais):
@@ -238,6 +288,7 @@ async def capturer(page, vid, reponses, essais=2, attente=50):
                     break
                 d = fusionner(reponses)
                 if "video_retention_rate_realtime" in d and "video_info" in d:
+                    await ouvrir_spectateurs(page, reponses)
                     return True
             if reponses:
                 return False

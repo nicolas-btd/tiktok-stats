@@ -26,6 +26,8 @@ marqueurs = ["script.txt", "stats.md", "voix.mp3", "timeline_raw.json"]
 mots_ignores = []
 seuil_association = 0.6
 titre_consolidation = "Tableau statistique global des vidéos publiques"
+# Pays suivis en colonnes (part des vues + vues) : ex. ["FR", "US"], ["US", "MX", "ES"]
+pays_cibles = ["FR", "US"]
 
 # Titre lisible par dossier pour le tableau consolidé (sinon début de la légende)
 [sujets]
@@ -47,6 +49,7 @@ class Config:
     seuil_association: float = 0.6
     titre_consolidation: str = "Tableau statistique global des vidéos publiques"
     sujets: dict[str, str] = field(default_factory=dict)
+    pays_cibles: list[str] = field(default_factory=lambda: ["FR", "US"])
 
     @property
     def brutes(self) -> Path:
@@ -100,7 +103,8 @@ def charger(chemin: str | None = None) -> Config:
     )
     if "chrome_profile" in brut:
         cfg.chrome_profile = chemin_de("chrome_profile", "")
-    for cle in ("cdp_url", "marqueurs", "mots_ignores", "seuil_association", "titre_consolidation", "sujets"):
+    for cle in ("cdp_url", "marqueurs", "mots_ignores", "seuil_association", "titre_consolidation", "sujets",
+                "pays_cibles"):
         if cle in brut:
             setattr(cfg, cle, brut[cle])
     return cfg
