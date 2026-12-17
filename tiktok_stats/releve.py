@@ -7,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .config import Config
+from .fond import ouvrir_page
 
 STATS_URL = "https://www.tiktok.com/tiktokstudio/analytics/{}"
 INSIGHT = "/aweme/v2/data/insight/"
@@ -251,7 +252,7 @@ async def en_ligne(cfg: Config, videos):
     cfg.brutes.mkdir(parents=True, exist_ok=True)
     async with async_playwright() as p:
         nav = await connecter(p, cfg)
-        page = await nav.contexts[0].new_page()
+        page = await ouvrir_page(nav)
         reponses = []
 
         async def on_response(resp):

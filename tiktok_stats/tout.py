@@ -13,6 +13,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .config import Config
+from .fond import ouvrir_page
 from .releve import INSIGHT, capturer, connecter, lire_videos, traiter
 
 CONTENU_URL = "https://www.tiktok.com/tiktokstudio/content"
@@ -135,9 +136,9 @@ JS_LIENS = """() => {
 
 
 async def ouvrir_contenu(nav):
+    """Réutilise un onglet TikTok Studio existant, sinon en ouvre un en arrière-plan (jamais au premier plan)."""
     existantes = [pg for pg in nav.contexts[0].pages if "tiktokstudio" in pg.url]
-    page = existantes[0] if existantes else await nav.contexts[0].new_page()
-    await page.bring_to_front()
+    page = existantes[0] if existantes else await ouvrir_page(nav)
     return page, bool(existantes)
 
 

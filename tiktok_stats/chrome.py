@@ -1,5 +1,6 @@
 """Lance Google Chrome avec le port de débogage (CDP) et un profil dédié."""
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -34,7 +35,17 @@ def deja_lance(cfg: Config) -> bool:
         return False
 
 
-def lancer(cfg: Config):
+def user_agent_bureau(exe) -> str:
+    try:
+        out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=20).stdout
+    except Exception:
+        out = ""
+    m = re.search(r"(\d+)\.\d+\.\d+\.\d+", out)
+    return ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) "
+            f"Chrome/{m.group(1) if m else '140'}.0.0.0 Safari/537.36")
+
+
+def lancer(cfg: Config, fond: bool = False):
     if deja_lance(cfg):
         print(f"✅ Chrome répond déjà sur {cfg.cdp_url}")
         return
@@ -42,9 +53,21 @@ def lancer(cfg: Config):
     if not exe:
         sys.exit("❌ Google Chrome introuvable.")
     cfg.chrome_profile.mkdir(parents=True, exist_ok=True)
-    subprocess.Popen([exe, f"--remote-debugging-port={cfg.cdp_port}",
+    extra = []
+    if fond:
+        # aucune fenêtre : macOS ne fait pas changer d'écran ; user agent normal (pas « HeadlessChrome »)
+        extra = ["--headless=new", f"--user-agent={user_agent_bureau(exe)}", "--window-size=1300,900"]
+    subprocess.Popen([exe, *extra, f"--remote-debugging-port={cfg.cdp_port}",
                       f"--user-data-dir={cfg.chrome_profile}",
                       "https://www.tiktok.com/tiktokstudio/content"],
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    if fond:
+        import time
+        for _ in range(60):
+            if deja_lance(cfg):
+                break
+            time.sleep(0.5)
+        print(f"🌐 Chrome lancé en arrière-plan sans fenêtre (port {cfg.cdp_port}, profil {cfg.chrome_profile}).")
+        return
     print(f"🚀 Chrome lancé (port {cfg.cdp_port}, profil {cfg.chrome_profile}).")
     print("   Connectez-vous à TikTok Studio dans cette fenêtre si ce n'est pas déjà fait.")

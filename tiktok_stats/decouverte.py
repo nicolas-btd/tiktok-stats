@@ -4,6 +4,7 @@ import json
 from datetime import datetime
 
 from .config import Config
+from .fond import ouvrir_page
 from .releve import STATS_URL, connecter
 
 MOTS_CLES = ("watch", "retention", "finish", "play", "view", "duration", "comment", "share")
@@ -30,7 +31,7 @@ async def principal(cfg: Config, ids):
     dossier.mkdir(parents=True, exist_ok=True)
     async with async_playwright() as p:
         nav = await connecter(p, cfg)
-        page = await nav.contexts[0].new_page()
+        page = await ouvrir_page(nav)
         reponses = []
 
         async def on_response(resp):

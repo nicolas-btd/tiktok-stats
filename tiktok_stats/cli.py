@@ -17,7 +17,9 @@ def main(argv=None):
 
     sub.add_parser("init", help="crée un tiktok-stats.toml dans le dossier courant")
     sub.add_parser("config", help="affiche la configuration résolue")
-    sub.add_parser("chrome", help="lance Chrome avec le port de débogage et le profil configuré")
+    p = sub.add_parser("chrome", help="lance Chrome avec le port de débogage et le profil configuré")
+    p.add_argument("--fond", action="store_true",
+                   help="sans aucune fenêtre (headless, même profil) : ne fait pas changer d'écran")
     p = sub.add_parser("tout", help="liste le compte, associe les vidéos aux dossiers, relève tout puis consolide")
     p.add_argument("--liste", action="store_true", help="liste + association seulement, sans relevé")
     p.add_argument("--sans-consolidation", action="store_true", help="ne pas régénérer stats_completes")
@@ -45,7 +47,7 @@ def main(argv=None):
         print(f"{'sujets':<17}: {len(cfg.sujets)} entrée(s)")
     elif a.cmd == "chrome":
         from . import chrome
-        chrome.lancer(cfg)
+        chrome.lancer(cfg, fond=a.fond)
     elif a.cmd == "tout":
         from . import consolider, tout
         tout.lancer(cfg, a.liste)
