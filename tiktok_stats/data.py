@@ -25,8 +25,15 @@ KEY_FIELDS = [
     "video_id", "dossier", "date_publication", "heure_publication", "sujet", "duree_s", "vues",
     "taux_likes_pct", "taux_partages_pct", "taux_commentaires_pct", "nouveaux_abonnes",
     "retention_3s_pct", "retention_10s_pct", "temps_moyen_s", "vue_entiere_pct",
-    "hommes_pct", "femmes_pct", "revenus_usd", "rpm_usd",
+    "hommes_pct", "femmes_pct", "pays_principaux", "revenus_usd", "rpm_usd",
 ]
+# Columns that are counts scaled by the views themselves: correlating them with the views says nothing
+VIEW_DERIVED = re.compile(r"^(vues.*|likes|commentaires|partages|favoris|nouveaux_abonnes|spectateurs_uniques|"
+                          r"temps_total_h|revenus.*|abonnes_compte|recherches|video_id|_.*)$")
+# Audience mix and traffic sources: mostly a CONSEQUENCE of reach (a video pushed to strangers by the For You
+# feed has fewer followers among its viewers), not something the content controls
+REACH_CONSEQUENCE = re.compile(r"^(spectateurs_abonnes_pct|spectateurs_fideles_pct|nouveaux_spectateurs_pct|"
+                               r"pour_toi_pct|src_.*|pct_.*|france_pct|usd_1000_vues|rpm_usd|payant_.*)$")
 TEXT_FIELDS = {"dossier", "video_id", "date_publication", "heure_publication", "sujet", "pays_principaux",
                "pays_complets", "villes_US", "legende", "devise", "pays_payants", "privee"}
 
@@ -39,6 +46,23 @@ def _number(v: str):
     except ValueError:
         return v
     return int(f) if f.is_integer() and "." not in v and "," not in v else f
+
+
+def split_pairs(s: str | None) -> list[tuple[str, float]]:
+    """"BR 88.8 · US 3.4 · Others 2.8" (or "BR 89%") -> [("BR", 88.8), ("US", 3.4), ("Others", 2.8)]."""
+    out = []
+    for part in (s or "").split("·"):
+        m = re.match(r"\s*(.+?)\s+(-?[\d.,]+)\s*%?\s*$", part)
+        if m:
+            out.append((m.group(1), float(m.group(2).replace(",", "."))))
+    return out
+
+
+def countries_of(v: dict) -> list[dict]:
+    """Share of the video's views per country (ISO code; "Others" = what TikTok does not detail)."""
+    views = v.get("vues") or 0
+    return [{"country": c, "views_pct": p, "views": round(views * p / 100)}
+            for c, p in split_pairs(v.get("pays_complets") or v.get("pays_principaux"))]
 
 
 def _fold(s: str) -> str:
@@ -187,6 +211,108 @@ def compare(acc: Account, refs: list[str]) -> dict:
         row["retention_at"] = {f"{s}s": curve.get(s) for s in (1, 3, 5, 10, 20, 30, 45, 60) if s in curve}
         out.append(row)
     return {"account": acc.name, "videos": out}
+
+
+def country_breakdown(acc: Account, country: str | None = None, text: str | None = None,
+                      published_after: str | None = None, published_before: str | None = None,
+                      top: int = 15) -> dict:
+    """Where the views come from, over the whole account (or the videos matching the filters): views per
+    country summed over the videos, and the number of videos each country leads. With `country`, also the
+    videos ranked by that country's share of views (which topics travel there, which stay local)."""
+    vids = search(acc, text=text, published_after=published_after, published_before=published_before,
+                  limit=10 ** 6)["videos"]
+    ids = {v["video_id"] for v in vids}
+    rows = [v for v in acc.videos() if v["video_id"] in ids and v.get("vues")]
+    totals: dict[str, float] = {}
+    leads: dict[str, int] = {}
+    with_data = 0
+    for v in rows:
+        cs = countries_of(v)
+        if not cs:
+            continue
+        with_data += 1
+        for c in cs:
+            totals[c["country"]] = totals.get(c["country"], 0) + c["views"]
+        best = max((c for c in cs if c["country"] != "Others"), key=lambda c: c["views_pct"], default=None)
+        if best:
+            leads[best["country"]] = leads.get(best["country"], 0) + 1
+    grand = sum(totals.values()) or 1
+    out = {
+        "account": acc.name,
+        "videos_with_country_data": with_data,
+        "videos_without": len(rows) - with_data,
+        "countries": [{"country": c, "views": round(n), "views_pct": round(n / grand * 100, 2),
+                       "videos_led": leads.get(c, 0)}
+                      for c, n in sorted(totals.items(), key=lambda x: -x[1])[:max(1, top)]],
+        "note": "Views per country are estimated from each video's country shares (rounded by TikTok).",
+    }
+    if country:
+        cc = country.upper()
+        ranked = []
+        for v in rows:
+            share = next((c["views_pct"] for c in countries_of(v) if c["country"].upper() == cc), None)
+            if share is not None or countries_of(v):
+                ranked.append({**{k: v.get(k) for k in ("video_id", "sujet", "date_publication", "vues")},
+                               "country_pct": share or 0.0, "country_views": round((v.get("vues") or 0)
+                                                                                   * (share or 0) / 100)})
+        ranked.sort(key=lambda r: -r["country_pct"])
+        out["country"] = cc
+        out["videos_by_country_share"] = ranked
+    return out
+
+
+def _ranks(xs: list[float]) -> list[float]:
+    order = sorted(range(len(xs)), key=lambda i: xs[i])
+    r = [0.0] * len(xs)
+    i = 0
+    while i < len(order):
+        j = i
+        while j + 1 < len(order) and xs[order[j + 1]] == xs[order[i]]:
+            j += 1
+        for k in range(i, j + 1):
+            r[order[k]] = (i + j) / 2 + 1  # ties share their mean rank
+        i = j + 1
+    return r
+
+
+def spearman(xs: list[float], ys: list[float]) -> float | None:
+    if len(xs) < 3:
+        return None
+    rx, ry = _ranks(xs), _ranks(ys)
+    try:
+        return statistics.correlation(rx, ry)
+    except statistics.StatisticsError:  # a constant column
+        return None
+
+
+def drivers(acc: Account, target: str = "vues", min_age_days: int = 2, min_videos: int = 8) -> dict:
+    """Which metrics move together with `target` across the account's videos (Spearman rank correlation).
+
+    Videos younger than `min_age_days` are left out: their numbers are still climbing. Columns that are
+    mere counts scaled by the views (likes, views per country, revenue…) are skipped as trivially related.
+    """
+    today = date.today()
+    vids = [v for v in acc.videos() if v.get("vues")
+            and ((d := _published(v)) is None or (today - d).days >= min_age_days)]
+    if vids and target not in vids[0]:
+        raise ValueError(f"Unknown column '{target}'.")
+    results = []
+    for col in numeric_columns(vids):
+        if col == target or (target == "vues" and VIEW_DERIVED.match(col)):
+            continue
+        pairs = [(v[col], v[target]) for v in vids
+                 if isinstance(v.get(col), (int, float)) and isinstance(v.get(target), (int, float))]
+        if len(pairs) < min_videos:
+            continue
+        rho = spearman([p[0] for p in pairs], [p[1] for p in pairs])
+        if rho is not None:
+            results.append({"metric": col, "spearman": round(rho, 3), "videos": len(pairs),
+                            "kind": "reach consequence" if REACH_CONSEQUENCE.match(col) else "content signal"})
+    results.sort(key=lambda r: -abs(r["spearman"]))
+    return {"account": acc.name, "target": target, "videos_considered": len(vids),
+            "note": ("Correlation, not causation. |rho| > 0.5 is strong, < 0.2 is noise on small samples. "
+                     "'reach consequence' metrics follow the views rather than cause them."),
+            "correlations": results}
 
 
 # -- accounts ---------------------------------------------------------------------------------------------
