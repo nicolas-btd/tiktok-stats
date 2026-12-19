@@ -1,99 +1,196 @@
 # 📊 tiktok-stats
 
-Relevé automatique des statistiques **TikTok Studio** (vues, rétention seconde par seconde, temps moyen, taux de complétion, sources de trafic, abonnés gagnés), sans API officielle : l'outil se branche sur une session Chrome déjà connectée à TikTok Studio via le protocole DevTools (CDP) et lit les réponses `insight` des pages analytics.
+Collects the full analytics of a TikTok account from TikTok Studio (no official API) and serves them to AI assistants through a **Model Context Protocol (MCP) server**, so you can ask Claude *why* a video worked.
 
-L'outil est **indépendant des projets** : on l'installe une fois, et chaque projet a son propre fichier `tiktok-stats.toml`.
+---
 
-## Installation (une fois)
+<div align="center">
+
+```mermaid
+flowchart LR
+    A["TikTok Studio<br/>(logged-in Chrome)"] -- "CDP: insight<br/>responses" --> B["tiktok-stats<br/>collector"]
+    B --> C[("raw JSON snapshots<br/>+ consolidated CSV")]
+    C --> D["MCP server<br/>tiktok-stats-mcp"]
+    D <-->|"tools · resources · prompts"| E["Claude Desktop /<br/>Claude Code / any MCP client"]
+```
+
+<p><em>The collector reads TikTok Studio's own analytics responses; the MCP server answers from the collected files, instantly and read-only.</em></p>
+</div>
+
+> **Ask your stats in plain language.** *"Why did this video stall at 5 k views while the previous one reached 1.4 M?"* ·
+> *"Which topics keep more than half of the viewers after 10 seconds?"* · *"Which videos travel beyond Brazil, and
+> to which countries?"* · *"Audit the account and tell me what to publish next."*
+
+---
+
+## Overview & Goals
+
+- **Complete Analytics Without an API**: TikTok has no public analytics API for creators. The tool plugs into a Chrome session already logged in to TikTok Studio through the Chrome DevTools Protocol (CDP) and records the `insight` JSON responses the analytics pages load: views, second-by-second retention, watch time, completion rate, traffic sources, audience country / gender / age, new followers and Creator Rewards revenue.
+- **AI-Ready Data (MCP)**: A Model Context Protocol server turns the collected data into tools an assistant can call, with structured (JSON) answers, so questions about the account no longer require spreadsheets or ad-hoc scripts.
+- **Analysis, Not Just Retrieval**: Beyond lookups, the server ranks what drives the views (rank correlations, tagged by cause vs. consequence), breaks the audience down by country and compares retention curves second by second.
+- **Project-Independent**: Installed once; each project or account has its own `tiktok-stats.toml`, and one MCP server can serve several accounts.
+
+---
+
+## Technical Stack
+
+- **Language**: Python 3.11+
+- **Browser Automation**: Playwright over the Chrome DevTools Protocol (your own Chrome, no bundled browser)
+- **AI Integration**: Model Context Protocol, official Python SDK v2 (`MCPServer`), stdio transport
+- **Data**: CSV / JSON, standard library statistics (Spearman rank correlation with tie handling)
+- **Testing & CI**: pytest + anyio, MCP in-process client, GitHub Actions (Python 3.11 and 3.13)
+
+---
+
+## Key Features
+
+### MCP Server (`tiktok-stats-mcp`)
+
+| Kind | Name | What it gives the assistant |
+| :--- | :--- | :--- |
+| tool | `list_accounts` | Accounts, number of videos, date of the last collection |
+| tool | `account_summary` | Totals, median of every key metric, best and worst videos |
+| tool | `search_videos` | Filter by words, views and dates; rank on any metric |
+| tool | `get_video` | Every metric of a video, countries as data, second-by-second retention curve |
+| tool | `compare_videos` | 2 to 10 videos side by side, retention at 1 / 3 / 5 / 10 / 20 / 30 / 45 / 60 s |
+| tool | `country_breakdown` | Views per country, videos each country leads, videos ranked by one country's share |
+| tool | `performance_drivers` | Metrics that rise and fall with the views, each tagged *content signal* or *reach consequence* |
+| tool | `refresh_stats` / `refresh_status` | Full collection from TikTok Studio, run in the background |
+| resource | `tiktok-stats://{account}/videos.csv`, `…/video/{id}` | The consolidated table, one video as JSON |
+| prompt | `audit_account`, `diagnose_video` | Guided audit ending in recommendations backed by numbers; diagnosis of one video (hook, rhythm, ending) |
+
+- **Read-Only by Default**: Every analysis tool answers from the collected files, never from TikTok, so the assistant can call them freely and instantly. Tool annotations (`readOnlyHint`, `openWorldHint`) tell the client which tool has side effects.
+- **Long Jobs Done Right**: A collection takes 20 to 40 minutes, too long for a tool call. `refresh_stats` starts it in the background and returns at once; `refresh_status` follows it. A Chrome started for the job is closed at the end.
+- **Cause vs. Consequence**: In `performance_drivers`, audience mix and traffic sources are tagged *reach consequence*. They follow the views (a video pushed to strangers by the For You feed has fewer followers among its viewers) and must not be read as causes.
+- **Forgiving Lookups, Readable Errors**: A video can be named by id, local folder or a piece of its topic. Ambiguous or unknown references come back as tool errors listing the candidates, so the model corrects itself.
+
+### Collector (`tiktok-stats`)
+
+- **Whole-Account Collection**: Lists every public video from the Content page, matches each caption to a local project folder, collects each video, then rebuilds a consolidated table (`stats_completes.csv` / `.md`).
+- **Audience & Revenue**: Opens the Viewers tab for countries, gender and age; reads the Monetization page for revenue per day and per video, RPM and the countries of paid views.
+- **Never Steals Focus**: Tabs open in the background (or in a minimised window, or a windowless Chrome with `chrome --fond`): collection runs while you work.
+- **Offline Replay**: Raw responses are archived; `--hors-ligne` rebuilds every table from them without contacting TikTok, and `decouverte` maps new fields when TikTok changes its API.
+
+---
+
+## Development Steps
+
+1. **Network Interception (`releve.py`)**:
+   - Capture of the `insight` responses of each video's analytics page over CDP, merged into one record; retention curve, hourly views, traffic sources.
+2. **Account Crawl & Matching (`tout.py`)**:
+   - Scraping of the Content page, public / private filtering, fuzzy matching of captions to local folders (`videos.txt`, kept editable by hand).
+3. **Consolidation (`consolider.py`, `champs.py`)**:
+   - One row per video with engagement ratios, retention at 1 / 3 / 5 / 10 s, country split (configurable target countries), US cities, traffic sources, audience age and gender.
+4. **Revenue (`revenus.py`)**:
+   - Creator Rewards per day and per video, RPM and paid-view countries from the Monetization page.
+5. **MCP Server (`data.py`, `mcp_server.py`)**:
+   - A read-only data layer over the collected files (typed rows, lookups, search, summaries, Spearman drivers, country aggregation), exposed as MCP tools, resources and prompts, with a background job for collections.
+
+---
+
+## Quick Start
+
+### Installation
 
 ```bash
-pipx install -e ~/Documents/Projets/tiktok-stats
+git clone https://github.com/nicolas-btd/tiktok-stats.git
+pipx install -e "./tiktok-stats[mcp]"
 ```
 
-`-e` (mode éditable) : toute modification du code ici est prise en compte immédiatement. Pas besoin de `playwright install` : l'outil pilote votre Chrome, il ne télécharge pas de navigateur.
+`-e` (editable mode): changes to the code are picked up immediately. No `playwright install` needed: the tool drives your own Chrome.
 
-## Utiliser dans un projet
-
-### 1. Initialiser le projet
+### Collecting the Statistics
 
 ```bash
-cd ~/mon-projet
-tiktok-stats init        # crée tiktok-stats.toml (à ajuster selon vos dossiers)
+cd ~/my-project
+tiktok-stats init        # creates tiktok-stats.toml, adjust the folders
+tiktok-stats chrome      # opens Chrome on TikTok Studio: log in by hand once (the profile keeps the session)
+tiktok-stats tout        # collects the whole account, then builds the consolidated table
 ```
 
-La configuration est cherchée dans le dossier courant puis ses parents : on peut lancer les commandes depuis n'importe quel sous-dossier du projet (`-c chemin/vers/tiktok-stats.toml` pour forcer un fichier précis).
+The tool never handles passwords or captchas: you log in yourself, once, in the dedicated Chrome profile.
 
-### 2. Première connexion à TikTok (à faire une fois)
+### Connecting an AI Assistant
 
-L'outil ne gère pas les mots de passe ni les captchas : vous devez vous connecter **vous-même** à votre compte TikTok directement dans la fenêtre Chrome dédiée.
-
-1. Ouvrez simplement Chrome avec la commande dédiée :
-   ```bash
-   tiktok-stats chrome
-   ```
-2. Une fenêtre Chrome s'ouvre sur TikTok Studio avec un profil dédié (`~/.tiktok-stats/chrome-profile`).
-3. **Connectez-vous manuellement** à votre compte TikTok dans cette fenêtre (identifiants, vérification 2FA ou captcha).
-4. La session et les cookies restent conservés dans le profil : vous n'aurez pas besoin de vous reconnecter aux lancements suivants.
-
-### 3. Lancer le relevé des statistiques
-
-Une fois connecté sur TikTok Studio (la fenêtre Chrome restant ouverte en arrière-plan), vous pouvez lancer le relevé automatique :
+**Claude Code**
 
 ```bash
-tiktok-stats tout        # relève tout le compte puis consolide
+claude mcp add tiktok-stats -- tiktok-stats-mcp --accounts-dir /path/to/accounts
 ```
 
-## Commandes
+**Claude Desktop** (`claude_desktop_config.json`)
 
-| Commande | Rôle |
-|---|---|
-| `init` | Crée un `tiktok-stats.toml` modèle dans le dossier courant. |
-| `config` | Affiche la configuration résolue (chemins absolus). |
-| `chrome` | Lance Chrome avec le port de débogage et le profil configurés (ne fait rien s'il répond déjà). |
-| `tout [--liste] [--sans-consolidation]` | Lit la page Contenu, associe chaque vidéo publique à un dossier local d'après sa légende (→ `videos.txt`), relève chaque vidéo, puis régénère le tableau consolidé. `--liste` : association seulement. |
-| `releve [ID…] [--hors-ligne]` | Relève les vidéos de `videos.txt` ou les ID donnés. `--hors-ligne` relit les derniers JSON bruts sans contacter TikTok. |
-| `consolider` | Régénère `stats_completes.csv` / `.md` (dernier relevé de chaque vidéo). |
-| `revenus [ID…] [--limite N] [--hors-ligne]` | Page Monétisation : revenus par jour (compte et vidéo), total, RPM et pays des vues payées de chaque vidéo monétisée → `revenus.csv`, `revenus_jours_compte.csv`, `revenus_jours_video.csv`. `--hors-ligne` reconstruit depuis `stats_brutes/revenus/`. |
-| `decouverte [ID…]` | Capture toutes les réponses JSON d'une page analytics et liste les champs utiles (quand TikTok change son API). |
-| `explorer [fichier]` | Affiche la structure d'un relevé brut (le plus récent par défaut). |
-
-## Configuration (`tiktok-stats.toml`)
-
-Chemins relatifs au dossier du fichier.
-
-| Clé | Défaut | Rôle |
-|---|---|---|
-| `videos_dir` | `videos` | Dossiers vidéo locaux ; chacun reçoit `stats.md` et `stats.csv`. |
-| `data_dir` | `stats-tiktok` | `videos.txt`, `suivi.csv`, `vues_par_heure.csv`, `stats_brutes/`. |
-| `consolidation_dir` | `.` | Où écrire `stats_completes.csv` / `.md`. |
-| `cdp_url` | `http://127.0.0.1:9222` | Adresse DevTools de Chrome. |
-| `chrome_profile` | `~/.tiktok-stats/chrome-profile` | Profil Chrome (gardez-le pour rester connecté). |
-| `marqueurs` | `script.txt`, `stats.md`, `voix.mp3`, `timeline_raw.json` | Fichiers qui identifient un dossier vidéo. |
-| `mots_ignores` | `[]` | Mots (hashtags récurrents…) ignorés pour l'association légende → dossier. |
-| `seuil_association` | `0.6` | Part minimale des mots-clés de la légende retrouvés dans le dossier. |
-| `titre_consolidation` | — | Titre du tableau `stats_completes.md`. |
-| `pays_cibles` | `["FR", "US"]` | Pays suivis en colonnes (part des vues, vues, part des vues payées). |
-| `[sujets]` | — | `"dossier" = "Sujet lisible"` pour le tableau consolidé. |
-
-## `videos.txt`
-
-Généré par `tout`, modifiable à la main (une correction est conservée aux relevés suivants) :
-
-```text
-# ID de la vidéo        dossier       # légende
-7704754452598623521  motion/kola  # Un trou de 23 cm de large…
+```json
+{
+  "mcpServers": {
+    "tiktok-stats": {
+      "command": "tiktok-stats-mcp",
+      "args": ["--account", "main=/path/to/tiktok-stats.toml"]
+    }
+  }
+}
 ```
 
-Le dossier est un chemin relatif à `videos_dir` ; un simple nom (`stickman5`) est aussi retrouvé dans les sous-dossiers.
+`--accounts-dir DIR` serves every `DIR/*/tiktok-stats.toml` as an account named after its folder; `--account name=path` (repeatable) names them one by one. See [MCP.md](MCP.md) for the design notes.
 
-## Fichiers produits
+### Tests
 
-- `<videos_dir>/<dossier>/stats.md` : tableau de bord (résumé, rétention, vues par heure, historique, sources de trafic).
-- `<videos_dir>/<dossier>/stats.csv` : historique des relevés de la vidéo.
-- `<data_dir>/suivi.csv` : tous les relevés de toutes les vidéos.
-- `<data_dir>/vues_par_heure.csv` : vues heure par heure.
-- `<data_dir>/stats_brutes/` : JSON bruts archivés (rejouables avec `--hors-ligne`).
-- `<consolidation_dir>/stats_completes.csv` / `.md` : une ligne par vidéo publique (engagement, rétention 1/3/5/10 s, pays complets, villes US, sources de trafic, recherches, spectateurs nouveaux/fidèles, âge, revenus, RPM, pays payants…).
-- `<data_dir>/revenus*.csv` et `<data_dir>/stats_brutes/revenus/` : commande `revenus`.
+```bash
+python -m venv .venv && .venv/bin/pip install -e ".[dev]"
+.venv/bin/python -m pytest
+```
 
-Chrome n'est jamais mis au premier plan : les onglets s'ouvrent en arrière-plan (`fond.py`), ou dans une fenêtre réduite si Chrome n'en a aucune.
+The tests build a small synthetic account (no real data in the repository) and cover the data layer and the whole MCP surface (tools, annotations, errors, resources, prompts) through the SDK's in-process client.
+
+---
+
+## Reference
+
+### Commands
+
+| Command | Role |
+| :--- | :--- |
+| `init` | Creates a template `tiktok-stats.toml` in the current folder |
+| `config` | Prints the resolved configuration (absolute paths) |
+| `chrome [--fond]` | Starts Chrome with the debugging port and the configured profile; `--fond`: no window at all |
+| `tout [--liste] [--sans-consolidation]` | Lists the account, matches videos to folders (`videos.txt`), collects every video, rebuilds the consolidated table |
+| `releve [ID…] [--hors-ligne]` | Collects the videos of `videos.txt` or the given ids; `--hors-ligne` replays the latest raw JSON |
+| `consolider` | Rebuilds `stats_completes.csv` / `.md` from the latest snapshot of each video |
+| `revenus [ID…] [--limite N] [--hors-ligne]` | Revenue per day (account and video), RPM and paid-view countries → `revenus*.csv` |
+| `decouverte [ID…]` | Captures every JSON response of an analytics page and lists useful fields (when TikTok changes its API) |
+| `explorer [file]` | Prints the structure of a raw snapshot |
+
+### Configuration (`tiktok-stats.toml`)
+
+Looked up in the current folder, then its parents (`-c path` to force one). Paths are relative to the file.
+
+| Key | Default | Role |
+| :--- | :--- | :--- |
+| `videos_dir` | `videos` | Local video folders; each one receives `stats.md` and `stats.csv` |
+| `data_dir` | `stats-tiktok` | `videos.txt`, `suivi.csv`, `vues_par_heure.csv`, `stats_brutes/` |
+| `consolidation_dir` | `.` | Where `stats_completes.csv` / `.md` are written |
+| `cdp_url` | `http://127.0.0.1:9222` | Chrome DevTools address |
+| `chrome_profile` | `~/.tiktok-stats/chrome-profile` | Chrome profile that keeps the TikTok session |
+| `marqueurs` | `script.txt`, `stats.md`, … | Files that mark a folder as a video folder |
+| `mots_ignores` | `[]` | Recurring words (hashtags…) ignored when matching captions to folders |
+| `seuil_association` | `0.6` | Minimum share of caption keywords found in the folder name |
+| `titre_consolidation` | — | Title of `stats_completes.md` |
+| `pays_cibles` | `["FR", "US"]` | Countries tracked as columns (share of views, views, share of paid views) |
+| `[sujets]` | — | `"folder" = "Readable topic"` for the consolidated table |
+
+### Output Files
+
+| File | Content |
+| :--- | :--- |
+| `<consolidation_dir>/stats_completes.csv` / `.md` | One row per public video: engagement, retention, countries, US cities, traffic sources, searches, new vs. returning viewers, age, gender, revenue, RPM |
+| `<data_dir>/suivi.csv` | Every snapshot of every video |
+| `<data_dir>/vues_par_heure.csv` | Views hour by hour |
+| `<data_dir>/stats_brutes/` | Archived raw JSON, replayable offline |
+| `<data_dir>/revenus*.csv` | Revenue per video and per day |
+| `<videos_dir>/<folder>/stats.md` / `stats.csv` | Per-video dashboard (summary, retention, hourly views, traffic sources) and history |
+
+`videos.txt` (written by `tout`, editable by hand, corrections are kept): one line per video, `ID [folder]  # caption`.
+
+---
+
+> **Note:** For analysing your own accounts. The tool reads the analytics TikTok Studio already shows you, in your own logged-in browser; it does not post, like or interact with anything.
